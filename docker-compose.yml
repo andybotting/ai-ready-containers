@@ -1,0 +1,142 @@
+# docker-compose.yml
+#  Description: The main docker-compose file for the AI Ready Workshop stack.
+#  Author: Glen Charlton
+#  AI Assistance: This file was developed with the assistance of Claude Opus 4.7 through Junie by Jetbrains.
+#  Created: July 2026
+#  Source: https://github.com/IntersectAustralia/ai-ready-containers
+#  License: See License.txt
+#  About: Dockerised version of the Nectar ai-ready base image: nginx landing page
+#   (basic auth), JupyterLab, Apache Airflow 3.1, MLflow and a shared
+#   Postgres, all behind one gateway. The attendee logs in everywhere with
+#   WORKSHOP_USERNAME / WORKSHOP_PASSWORD.
+
+x-airflow-common: &airflow-common
+  build: docker/airflow
+  image: aiready-airflow:latest
+  # Run Airflow as the host user so tasks can write to the bind-mounted
+  # ./content/datasets directory (which is owned by the host user, not
+  # the default airflow uid 50000). Attendees set AIRFLOW_UID=$(id -u)
+  # in .env on macOS/Linux; on Windows / Docker Desktop the default is fine.
+  user: "${AIRFLOW_UID:-50000}:0"
+  environment: &airflow-common-env
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor
+    AIRFLOW__CORE__LOAD_EXAMPLES: 'false'
+    AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_USERS: ${WORKSHOP_USERNAME:-aiready}:admin
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:${AIRFLOW_DB_PASSWORD:-orchestration_secret}@postgres/airflow
+    AIRFLOW__API__BASE_URL: http://airflow-apiserver:8080/airflow
+    AIRFLOW__API_AUTH__JWT_SECRET: ${AIRFLOW_JWT_SECRET:-orchestration_secret}
+    MLFLOW_TRACKING_URI: http://mlflow:5000/mlflow
+    MLFLOW_EXTERNAL_URL: ${WORKSHOP_EXTERNAL_URL:-http://localhost}/mlflow
+    PYTHONPATH: /opt/airflow/workshop/src
+  volumes:
+    - ./content/dags:/opt/airflow/dags
+    - ./content/src:/opt/airflow/workshop/src
+    - ./content/datasets:/opt/airflow/workshop/datasets
+    - airflow-logs:/opt/airflow/logs
+  depends_on:
+    postgres:
+      condition: service_healthy
+    airflow-init:
+      condition: service_completed_successfully
+  restart: always
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-database_secret}
+      AIRFLOW_DB_PASSWORD: ${AIRFLOW_DB_PASSWORD:-orchestration_secret}
+      MLFLOW_DB_PASSWORD: ${MLFLOW_DB_PASSWORD:-mlops_secret}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./docker/postgres/init-databases.sh:/docker-entrypoint-initdb.d/init-databases.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: always
+
+  mlflow:
+    build: docker/mlflow
+    image: aiready-mlflow:latest
+    environment:
+      MLFLOW_BACKEND_STORE_URI: postgresql://mlflow:${MLFLOW_DB_PASSWORD:-mlops_secret}@postgres/mlflow
+      # MLflow 3.5+ rejects requests whose Host header isn't allow-listed
+      # (DNS-rebinding protection). The whole VM sits behind the nginx
+      # basic-auth gate, so allow all hosts (nginx proxy + internal mlflow:5000).
+      MLFLOW_SERVER_ALLOWED_HOSTS: "*"
+    volumes:
+      - mlflow-artifacts:/mlflow/artifacts
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: always
+
+  jupyterlab:
+    build: docker/jupyterlab
+    image: aiready-jupyterlab:latest
+    environment:
+      MLFLOW_TRACKING_URI: http://mlflow:5000/mlflow
+      MLFLOW_EXTERNAL_URL: ${WORKSHOP_EXTERNAL_URL:-http://localhost}/mlflow
+      JUPYTER_PASSWORD: ${WORKSHOP_PASSWORD:-aiready}
+    volumes:
+      - ./content:/home/aiready/work
+    depends_on:
+      - mlflow
+    restart: always
+
+  airflow-init:
+    build: docker/airflow
+    image: aiready-airflow:latest
+    environment:
+      <<: *airflow-common-env
+    command: db migrate
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  airflow-apiserver:
+    <<: *airflow-common
+    environment:
+      <<: *airflow-common-env
+      AIRFLOW__API__BASE_URL: ${WORKSHOP_EXTERNAL_URL:-http://localhost}/airflow
+      WORKSHOP_USERNAME: ${WORKSHOP_USERNAME:-aiready}
+      WORKSHOP_PASSWORD: ${WORKSHOP_PASSWORD:-aiready}
+    # Pre-seed the SimpleAuthManager password file and import Airflow
+    # Variables before starting the API server.
+    command: >-
+      bash -c '(airflow variables import /opt/airflow/variables.json || true)
+      && echo "{\"$${WORKSHOP_USERNAME}\": \"$${WORKSHOP_PASSWORD}\"}"
+      > /opt/airflow/simple_auth_manager_passwords.json.generated
+      && exec airflow api-server'
+
+  airflow-scheduler:
+    <<: *airflow-common
+    command: scheduler
+
+  airflow-dag-processor:
+    <<: *airflow-common
+    command: dag-processor
+
+  airflow-triggerer:
+    <<: *airflow-common
+    command: triggerer
+
+  nginx:
+    build: docker/nginx
+    image: aiready-nginx:latest
+    ports:
+      - "80:80"
+    depends_on:
+      - jupyterlab
+      - mlflow
+      - airflow-apiserver
+    restart: always
+
+volumes:
+  postgres-data:
+  mlflow-artifacts:
+  airflow-logs:

@@ -1,0 +1,11 @@
+# proxy_params
+#  Description: Shared reverse-proxy headers for the AI Ready Workshop gateway locations.
+#  Author: Glen Charlton
+#  AI Assistance: This file was developed with the assistance of Claude Opus 4.7 through Junie by Jetbrains.
+#  Created: July 2026
+#  Source: https://github.com/IntersectAustralia/ai-ready-containers
+#  License: See License.txt
+proxy_set_header Host $http_host;
+proxy_set_header X-Real-IP $remote_addr;
+proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+proxy_set_header X-Forwarded-Proto $scheme;

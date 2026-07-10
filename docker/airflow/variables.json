@@ -1,0 +1,6 @@
+{
+  "vep_test_size": "0.2",
+  "vep_n_features": "10",
+  "vep_mcc_threshold": "0.6",
+  "vep_confidence_threshold": "0.5"
+}

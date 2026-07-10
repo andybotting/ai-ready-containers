@@ -1,0 +1,15 @@
+# requirements.txt
+#  Description: Python dependencies for the base tier image, mirroring the ai-ready base image library set.
+#  Author: Glen Charlton
+#  AI Assistance: This file was developed with the assistance of Claude Opus 4.7 through Junie by Jetbrains.
+#  Created: July 2026
+#  Source: https://github.com/IntersectAustralia/ai-ready-containers
+#  License: See License.txt
+pandas>=2.2,<3
+numpy>=1.26,<3
+scikit-learn>=1.5,<2
+matplotlib>=3.9,<4
+seaborn>=0.13,<0.14
+mlflow>=3.1,<4
+shap>=0.46,<1
+psycopg2-binary>=2.9,<3
