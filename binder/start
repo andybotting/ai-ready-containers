@@ -1,0 +1,7 @@
+#!/bin/bash
+# start
+#  Description: repo2docker start script. Starts MLflow and Airflow in the
+#   background, then runs the notebook server (or whatever command was given).
+#  License: See License.txt
+source "${NB_PYTHON_PREFIX}/bin/aiready-services"
+exec "$@"

@@ -1,0 +1,79 @@
+#!/bin/bash
+# postBuild
+#  Description: repo2docker build step for the single-pod AI Ready stack. Builds
+#   the Airflow virtualenv, copies the workshop content and landing page into the
+#   image, and registers MLflow, Airflow and the landing page with
+#   jupyter-server-proxy.
+#  License: See License.txt
+#
+# Runs as the notebook user from the repository root.
+set -euo pipefail
+
+AIRFLOW_VERSION=3.1.8
+PYTHON_VERSION=$(python -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')
+AIRFLOW_VENV="${CONDA_DIR}/envs/airflow"
+SHARE="${NB_PYTHON_PREFIX}/share/aiready"
+
+# Airflow in its own virtualenv, installed like docker/airflow/Dockerfile:
+# official constraints first, then the workshop libraries on top.
+python -m venv "${AIRFLOW_VENV}"
+"${AIRFLOW_VENV}/bin/pip" install --no-cache-dir --upgrade pip
+"${AIRFLOW_VENV}/bin/pip" install --no-cache-dir "apache-airflow==${AIRFLOW_VERSION}" \
+    --constraint "https://raw.githubusercontent.com/apache/airflow/constraints-${AIRFLOW_VERSION}/constraints-${PYTHON_VERSION}.txt"
+"${AIRFLOW_VENV}/bin/pip" install --no-cache-dir "apache-airflow==${AIRFLOW_VERSION}" \
+    -r docker/airflow/requirements.txt
+
+# A copy of the content, for seeding home volumes that hide the image's $HOME
+# (JupyterHub), plus the Airflow variables and the landing page.
+mkdir -p "${SHARE}"
+rm -rf "${SHARE}/content" "${SHARE}/landing"
+cp -r content "${SHARE}/content"
+cp docker/airflow/variables.json "${SHARE}/variables.json"
+cp -r binder/landing "${SHARE}/landing"
+cp -r docker/nginx/html/img "${SHARE}/landing/img"
+install -m 0755 binder/aiready-services "${NB_PYTHON_PREFIX}/bin/aiready-services"
+
+# jupyter-server-proxy entries. MLflow and Airflow are started by
+# aiready-services under supervisord, so their entries only proxy the port.
+# This must be a .py config file: Jupyter Server ignored a ServerProxy section
+# in a jupyter_server_config.d/*.json file (tested with jupyter-server 2.17).
+mkdir -p "${NB_PYTHON_PREFIX}/etc/jupyter"
+cat > "${NB_PYTHON_PREFIX}/etc/jupyter/jupyter_server_config.py" <<EOF
+import os
+
+# Open in the home directory even when the image was built with
+# --target-repo-dir (the JupyterHub build), where the working directory is the
+# repository copy rather than the user's home volume.
+c.ServerApp.root_dir = os.path.expanduser("~")
+
+c.ServerProxy.servers = {
+    "aiready": {
+        "command": ["python", "-m", "http.server", "--bind", "127.0.0.1",
+                    "--directory", "${SHARE}/landing", "{port}"],
+        "launcher_entry": {
+            "title": "AI Ready home",
+            "icon_path": "${SHARE}/landing/img/desktop.svg",
+            "category": "AI Ready",
+        },
+        "new_browser_tab": False,
+    },
+    "mlflow": {
+        "port": 5000,
+        "absolute_url": True,
+        "launcher_entry": {
+            "title": "MLflow",
+            "icon_path": "${SHARE}/landing/img/mlflow.svg",
+            "category": "AI Ready",
+        },
+    },
+    "airflow": {
+        "port": 8080,
+        "absolute_url": True,
+        "launcher_entry": {
+            "title": "Apache Airflow",
+            "icon_path": "${SHARE}/landing/img/airflow.svg",
+            "category": "AI Ready",
+        },
+    },
+}
+EOF

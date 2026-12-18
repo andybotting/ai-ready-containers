@@ -1,0 +1,92 @@
+#!/bin/bash
+# aiready-services
+#  Description: Starts MLflow and Airflow in the background under supervisord,
+#   for the single-pod (JupyterHub / BinderHub) AI Ready stack. Sourced by
+#   binder/start so the exported variables reach JupyterLab and its kernels.
+#  License: See License.txt
+#
+# State (SQLite databases, MLflow artefacts, Airflow logs) lives in
+# $HOME/.aiready, so it persists wherever $HOME does (a JupyterHub home volume;
+# not on BinderHub). Both services bind to 127.0.0.1 and are reached through
+# jupyter-server-proxy, behind the hub's login.
+
+AIREADY_SHARE="${NB_PYTHON_PREFIX}/share/aiready"
+AIREADY_STATE="${HOME}/.aiready"
+AIREADY_WORK="${HOME}/aiready"
+AIRFLOW_VENV="${CONDA_DIR}/envs/airflow"
+
+# The single-user server's URL prefix, e.g. /user/jane/ (/ outside a hub).
+AIREADY_PREFIX="${JUPYTERHUB_SERVICE_PREFIX:-/}"
+case "${AIREADY_PREFIX}" in */) ;; *) AIREADY_PREFIX="${AIREADY_PREFIX}/" ;; esac
+
+mkdir -p "${AIREADY_STATE}/logs" "${AIREADY_STATE}/mlflow-artifacts" "${AIREADY_STATE}/airflow"
+
+# Seed the workshop content once; after that it belongs to the user.
+if [ ! -d "${AIREADY_WORK}" ]; then
+    cp -r "${AIREADY_SHARE}/content" "${AIREADY_WORK}"
+fi
+
+# MLflow serves its UI and API under the same prefix the proxy forwards.
+export MLFLOW_TRACKING_URI="http://127.0.0.1:5000${AIREADY_PREFIX}mlflow"
+export MLFLOW_EXTERNAL_URL="${AIREADY_PREFIX}mlflow"
+
+export AIRFLOW_HOME="${AIREADY_STATE}/airflow"
+export AIRFLOW__CORE__DAGS_FOLDER="${AIREADY_WORK}/dags"
+export AIRFLOW__CORE__LOAD_EXAMPLES=False
+export AIRFLOW__CORE__EXECUTOR=LocalExecutor
+export AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_ALL_ADMINS=True
+export AIRFLOW__API__HOST=127.0.0.1
+export AIRFLOW__API__PORT=8080
+# Path only: Airflow uses base_url for browser redirects (such as after the
+# all-admins login), so it must not name the internal 127.0.0.1:8080 address.
+export AIRFLOW__API__BASE_URL="${AIREADY_PREFIX}airflow"
+# Task processes reach the Execution API directly, not through the proxy.
+export AIRFLOW__CORE__EXECUTION_API_SERVER_URL="http://127.0.0.1:8080${AIREADY_PREFIX}airflow/execution/"
+export AIRFLOW__LOGGING__BASE_LOG_FOLDER="${AIREADY_STATE}/logs/airflow"
+# Sized for one user in a 4 GiB pod: each LocalExecutor worker holds about
+# 140 MB, and the default parallelism (32) starts 32 of them.
+export AIRFLOW__CORE__PARALLELISM=4
+export AIRFLOW__API__WORKERS=1
+
+# Only start once per container, even if this file is sourced again.
+if ! supervisorctl -c "${AIREADY_STATE}/supervisord.conf" pid >/dev/null 2>&1; then
+    rm -f "${AIREADY_STATE}/supervisor.sock"
+    cat > "${AIREADY_STATE}/supervisord.conf" <<EOF
+[supervisord]
+logfile=${AIREADY_STATE}/logs/supervisord.log
+pidfile=${AIREADY_STATE}/supervisord.pid
+
+[unix_http_server]
+file=${AIREADY_STATE}/supervisor.sock
+
+[supervisorctl]
+serverurl=unix://${AIREADY_STATE}/supervisor.sock
+
+[rpcinterface:supervisor]
+supervisor.rpcinterface_factory = supervisor.rpcinterface:make_main_rpcinterface
+
+[program:mlflow]
+command=mlflow server --host 127.0.0.1 --port 5000
+    --backend-store-uri sqlite:///${AIREADY_STATE}/mlflow.db
+    --artifacts-destination ${AIREADY_STATE}/mlflow-artifacts
+    --static-prefix ${AIREADY_PREFIX}mlflow
+    --workers 1
+; The job runner (eight huey consumers, about 245 MB each) serves GenAI
+; features the workshop doesn't use.
+environment=MLFLOW_SERVER_ALLOWED_HOSTS="*",MLFLOW_SERVER_ENABLE_JOB_EXECUTION="false"
+autorestart=true
+redirect_stderr=true
+stdout_logfile=${AIREADY_STATE}/logs/mlflow.log
+
+[program:airflow]
+command=bash -c 'airflow db migrate && (airflow variables import "${AIREADY_SHARE}/variables.json" || true) && exec airflow standalone'
+environment=PATH="${AIRFLOW_VENV}/bin:%(ENV_PATH)s",PYTHONPATH="${AIREADY_WORK}/src"
+autorestart=true
+redirect_stderr=true
+stdout_logfile=${AIREADY_STATE}/logs/airflow.log
+EOF
+    # tini -s makes itself a subreaper, so orphaned Airflow task processes are
+    # reparented to it and reaped (PID 1, the repo2docker entrypoint, doesn't).
+    nohup tini -s -- supervisord -n -c "${AIREADY_STATE}/supervisord.conf" \
+        >"${AIREADY_STATE}/logs/tini.log" 2>&1 &
+fi

@@ -398,6 +398,9 @@ def run_pipeline(
             skops_trusted_types=[
                 "sklearn.calibration._CalibratedClassifier",
                 "sklearn.calibration._SigmoidCalibration",
+                # skops >= 0.16 also flags tree node storage (tree-based models).
+                # Safe here: the model was trained in this same run.
+                "sklearn.tree._tree.Tree",
             ],
         )
 

@@ -69,11 +69,20 @@ override before running `docker compose up -d`. All variables have inline
 `${VAR:-default}` fallbacks in `docker-compose.yml`, so a `.env` file is
 optional.
 
+## Run on BinderHub or JupyterHub
+
+`binder/` packs JupyterLab, MLflow and Airflow into a single image for one
+JupyterHub or BinderHub user, built with repo2docker, opening on the same
+landing page. See [docs/jupyterhub-binderhub.md](docs/jupyterhub-binderhub.md)
+for how it works, launch links, the JupyterHub build and its limits.
+
 ## Repository layout
 
 ```
 docker/                image definitions (base, nginx, jupyterlab, mlflow, airflow)
+binder/                single-image variant for BinderHub and JupyterHub (repo2docker)
 content/               notebooks, DAGs, shared pipeline code and datasets
+docs/                  further documentation
 docker-compose.yml     the workshop stack
 .env.example           template for overriding credentials
 ```
